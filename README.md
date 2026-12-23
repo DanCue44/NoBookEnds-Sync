@@ -733,6 +733,7 @@ records, `deleted` tombstones, `users` readers with at least one live record
 | `ABS_URL` | `http://audiobookshelf:80` | ABS base URL as seen from the container |
 | `ABS_API_KEY` | | API key of a read-only ABS user with download permission |
 | `ADMIN_TOKEN` | | enables the admin endpoints |
+| `CORS_ORIGINS` | empty | comma-separated browser origins allowed to call the API, or `*` for any origin; empty disables CORS |
 | `ALIGNMENT_ENABLED` | `true` | `false`: no alignment worker or auto mode (user data and stored results are still served) |
 | `WHISPER_MODEL` | `small.en` | `tiny.en`, `base.en`, `small.en`, `medium.en`, `distil-large-v3`, ... |
 | `WHISPER_DEVICE` | `auto` (`cpu` in the CPU image) | `auto` (CUDA if present), `cuda`, `cpu` |

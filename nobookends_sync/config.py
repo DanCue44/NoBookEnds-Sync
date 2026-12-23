@@ -16,6 +16,10 @@ def _bool(name: str, default: bool) -> bool:
     return v.strip().lower() in ("1", "true", "yes", "on")
 
 
+def parse_cors_origins(value: str) -> list[str]:
+    return [origin.strip() for origin in value.split(",") if origin.strip()]
+
+
 def _float(name: str, default: float) -> float:
     v = os.environ.get(name)
     return float(v) if v not in (None, "") else default
@@ -63,6 +67,8 @@ class Settings:
 
     # false: no alignment worker or discovery (user data sync and stored results still served)
     alignment_enabled: bool = field(default_factory=lambda: _bool("ALIGNMENT_ENABLED", True))
+
+    cors_origins: list[str] = field(default_factory=lambda: parse_cors_origins(os.environ.get("CORS_ORIGINS", "")))
 
     # transcription
     whisper_model: str = field(default_factory=lambda: os.environ.get("WHISPER_MODEL", "small.en"))
