@@ -73,6 +73,35 @@ CREATE TABLE IF NOT EXISTS user_data (
 CREATE INDEX IF NOT EXISTS user_data_seq ON user_data(user_id, collection, seq);
 CREATE INDEX IF NOT EXISTS user_data_tombstones ON user_data(deleted, stored_at);
 CREATE TABLE IF NOT EXISTS user_seq (user_id TEXT PRIMARY KEY, seq INTEGER NOT NULL);
+-- e-reader sync (1.9.0): see ereader.py
+CREATE TABLE IF NOT EXISTS ereader_accounts (
+    user_id TEXT PRIMARY KEY,          -- ABS user
+    name TEXT NOT NULL UNIQUE,         -- what the reader signs in with, lowercase
+    key_hash TEXT NOT NULL,
+    sealed TEXT NOT NULL,              -- the ABS session, encrypted with the reader's own key
+    created_at REAL NOT NULL,
+    used_at REAL
+);
+CREATE TABLE IF NOT EXISTS ereader_files (
+    ebook_id TEXT PRIMARY KEY,
+    updated_at INTEGER,                -- the item's updatedAt this row was read at
+    ino TEXT,
+    size INTEGER,
+    mtime INTEGER,
+    file_hash TEXT,                    -- KOReader's partial MD5; NULL: no EPUB
+    name_hash TEXT,
+    match_key TEXT,
+    audio_ids TEXT NOT NULL DEFAULT '[]'
+);
+CREATE INDEX IF NOT EXISTS ereader_files_hash ON ereader_files(file_hash);
+CREATE INDEX IF NOT EXISTS ereader_files_name ON ereader_files(name_hash);
+CREATE TABLE IF NOT EXISTS ereader_positions (
+    user_id TEXT NOT NULL,
+    document TEXT NOT NULL,
+    record TEXT NOT NULL,              -- JSON, see ereader.py
+    updated_at REAL NOT NULL,
+    PRIMARY KEY (user_id, document)
+);
 """
 
 
@@ -313,6 +342,64 @@ class DB:
         return {"users": int(users), "collections": {
             r["collection"]: {"items": int(r["items"] or 0), "deleted": int(r["deleted"] or 0),
                               "users": int(r["users"] or 0)} for r in rows}}
+
+
+    # ------------------------------------------------------------ e-reader sync
+    def er_account(self, name: str) -> dict | None:
+        with self.conn() as c:
+            r = c.execute("SELECT * FROM ereader_accounts WHERE name=?", (name.lower(),)).fetchone()
+        return dict(r) if r else None
+
+    def er_save_account(self, user_id: str, name: str, key_hash: str, sealed: str):
+        with self.conn() as c:
+            c.execute(
+                "INSERT INTO ereader_accounts(user_id,name,key_hash,sealed,created_at) VALUES(?,?,?,?,?)"
+                " ON CONFLICT(user_id) DO UPDATE SET name=excluded.name, key_hash=excluded.key_hash,"
+                " sealed=excluded.sealed, created_at=excluded.created_at, used_at=NULL",
+                (user_id, name.lower(), key_hash, sealed, time.time()))
+
+    def er_reseal(self, user_id: str, key_hash: str, sealed: str):
+        """Store a renewed session, unless the reader's password was replaced meanwhile."""
+        with self.conn() as c:
+            c.execute("UPDATE ereader_accounts SET sealed=? WHERE user_id=? AND key_hash=?",
+                      (sealed, user_id, key_hash))
+
+    def er_touch(self, user_id: str):
+        with self.conn() as c:
+            c.execute("UPDATE ereader_accounts SET used_at=? WHERE user_id=?", (time.time(), user_id))
+
+    def er_remove_account(self, user_id: str) -> bool:
+        with self.conn() as c:
+            c.execute("DELETE FROM ereader_positions WHERE user_id=?", (user_id,))
+            return c.execute("DELETE FROM ereader_accounts WHERE user_id=?", (user_id,)).rowcount > 0
+
+    def er_files(self) -> dict[str, dict]:
+        with self.conn() as c:
+            return {r["ebook_id"]: dict(r) for r in c.execute("SELECT * FROM ereader_files").fetchall()}
+
+    def er_save_file(self, row: dict):
+        cols = ("ebook_id", "updated_at", "ino", "size", "mtime", "file_hash", "name_hash", "match_key", "audio_ids")
+        with self.conn() as c:
+            c.execute(f"INSERT OR REPLACE INTO ereader_files({','.join(cols)}) VALUES({','.join('?' * len(cols))})",
+                      [json.dumps(row[k]) if k == "audio_ids" else row.get(k) for k in cols])
+
+    def er_find_files(self, column: str, value: str) -> list[dict]:
+        assert column in ("file_hash", "name_hash", "match_key", "ebook_id")
+        with self.conn() as c:
+            rows = c.execute(f"SELECT * FROM ereader_files WHERE {column}=? AND file_hash IS NOT NULL",
+                             (value,)).fetchall()
+        return [{**dict(r), "audio_ids": json.loads(r["audio_ids"])} for r in rows]
+
+    def er_position(self, user_id: str, document: str) -> dict | None:
+        with self.conn() as c:
+            r = c.execute("SELECT record FROM ereader_positions WHERE user_id=? AND document=?",
+                          (user_id, document)).fetchone()
+        return json.loads(r["record"]) if r else None
+
+    def er_save_position(self, user_id: str, document: str, record: dict):
+        with self.conn() as c:
+            c.execute("INSERT OR REPLACE INTO ereader_positions(user_id,document,record,updated_at) VALUES(?,?,?,?)",
+                      (user_id, document, json.dumps(record, ensure_ascii=False), time.time()))
 
 
 def _job(r):

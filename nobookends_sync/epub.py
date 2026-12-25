@@ -177,6 +177,7 @@ class _DocBuilder:
 
 
 def _build_doc(doc: SpineDoc, data: bytes):
+    """Fill the document's text and pieces. Returns its <body> element, or None."""
     root = _parse_xml(data)
     body = None
     path = ""
@@ -186,10 +187,11 @@ def _build_doc(doc: SpineDoc, data: bytes):
             path = _step(child, k)
             break
     if body is None:
-        return
+        return None
     b = _DocBuilder(doc)
     b.walk(body, path, False)
     doc.text = "".join(b.parts)
+    return body
 
 
 def _split_sentences(text: str, breaks: list[int]) -> list[tuple[int, int]]:
@@ -218,46 +220,52 @@ def _split_sentences(text: str, breaks: list[int]) -> list[tuple[int, int]]:
     return out
 
 
+def iter_spine(z: zipfile.ZipFile):
+    """Yield (SpineDoc without text, file bytes) for every readable spine document, in reading order."""
+    names = set(z.namelist())
+    container = etree.fromstring(z.read("META-INF/container.xml"))
+    rootfile = container.find(".//{*}rootfile").get("full-path")
+    opf_dir = posixpath.dirname(rootfile)
+    opf = etree.fromstring(z.read(rootfile), etree.XMLParser(recover=True))
+
+    manifest = {}
+    for item in opf.iterfind(".//{*}manifest/{*}item"):
+        manifest[item.get("id")] = item
+    pkg_children = _element_children(opf)
+    spine_el = opf.find("{*}spine")
+    spine_step = 2 * (pkg_children.index(spine_el) + 1)
+
+    for i, ref in enumerate(_element_children(spine_el)):
+        idref = ref.get("idref")
+        item = manifest.get(idref)
+        if item is None:
+            continue
+        mt = (item.get("media-type") or "").lower()
+        if "html" not in mt:
+            continue
+        if "nav" in (item.get("properties") or "").split():
+            continue
+        href = item.get("href")
+        zpath = posixpath.normpath(posixpath.join(opf_dir, unquote(href)))
+        if zpath not in names:
+            continue
+        doc = SpineDoc(
+            index=i,
+            idref=idref,
+            href=href,
+            spine_path=f"/{spine_step}/{2 * (i + 1)}[{_cfi_escape(idref)}]",
+        )
+        yield doc, z.read(zpath)
+
+
 def load_epub(source) -> Book:
     """Load an EPUB from a path, bytes or file object."""
     if isinstance(source, (bytes, bytearray)):
         source = io.BytesIO(source)
+    docs: list[SpineDoc] = []
     with zipfile.ZipFile(source) as z:
-        names = set(z.namelist())
-        container = etree.fromstring(z.read("META-INF/container.xml"))
-        rootfile = container.find(".//{*}rootfile").get("full-path")
-        opf_dir = posixpath.dirname(rootfile)
-        opf = etree.fromstring(z.read(rootfile), etree.XMLParser(recover=True))
-
-        manifest = {}
-        for item in opf.iterfind(".//{*}manifest/{*}item"):
-            manifest[item.get("id")] = item
-        pkg_children = _element_children(opf)
-        spine_el = opf.find("{*}spine")
-        spine_step = 2 * (pkg_children.index(spine_el) + 1)
-
-        docs: list[SpineDoc] = []
-        for i, ref in enumerate(_element_children(spine_el)):
-            idref = ref.get("idref")
-            item = manifest.get(idref)
-            if item is None:
-                continue
-            mt = (item.get("media-type") or "").lower()
-            if "html" not in mt:
-                continue
-            if "nav" in (item.get("properties") or "").split():
-                continue
-            href = item.get("href")
-            zpath = posixpath.normpath(posixpath.join(opf_dir, unquote(href)))
-            if zpath not in names:
-                continue
-            doc = SpineDoc(
-                index=i,
-                idref=idref,
-                href=href,
-                spine_path=f"/{spine_step}/{2 * (i + 1)}[{_cfi_escape(idref)}]",
-            )
-            _build_doc(doc, z.read(zpath))
+        for doc, data in iter_spine(z):
+            _build_doc(doc, data)
             doc.finalize()
             if doc.text.strip():
                 docs.append(doc)

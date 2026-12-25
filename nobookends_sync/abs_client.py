@@ -103,6 +103,7 @@ def ebook_file(item: dict) -> dict | None:
                 "format": "epub",
                 "size": smd.get("size"),
                 "mtime": smd.get("mtimeMs"),
+                "filename": smd.get("filename"),
                 "path": f"/api/items/{item.get('id')}/ebook/{sup.get('ino')}",
             }
     return {
@@ -110,6 +111,7 @@ def ebook_file(item: dict) -> dict | None:
         "format": fmt,
         "size": md.get("size"),
         "mtime": md.get("mtimeMs"),
+        "filename": md.get("filename"),
         "path": f"/api/items/{item.get('id')}/ebook",
     }
 

@@ -86,6 +86,9 @@ class Settings:
     # AZW3 and MOBI ebooks are converted to EPUB for Listen & Read (kindle.py)
     kindle_ebooks: bool = field(default_factory=lambda: _bool("KINDLE_EBOOKS", True))
 
+    # KOReader sync for e-readers and its sign-in page at /ereader (ereader.py)
+    ereader_sync: bool = field(default_factory=lambda: _bool("EREADER_SYNC", False))
+
     # jobs
     max_audio_sec: float = field(default_factory=lambda: _float("MAX_AUDIO_SEC", 0.0))
     failed_retry_after_sec: float = field(default_factory=lambda: _float("FAILED_RETRY_AFTER_SEC", 86400.0))

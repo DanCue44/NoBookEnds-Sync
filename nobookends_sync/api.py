@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import subprocess
 import sys
 import time
@@ -25,6 +26,8 @@ from .config import Settings, get_settings
 from .converted import cache_key, cached_path, ensure_converted, is_kindle
 from .db import DB
 from .kindle import KINDLE_FORMATS, DrmProtected, KindleError
+from .ereader import EReader, SignInError
+from .ereader_page import CSP, PAGE
 from .jobs import PRIORITY_ADMIN, PRIORITY_AUTO, PRIORITY_USER, request_alignment, requeue_outdated
 from .results import load_result
 from .schedule import parse_window, window_open
@@ -73,6 +76,23 @@ class UserDataWrite(BaseModel):
 
 
 TOMBSTONE_PURGE_EVERY_SEC = 6 * 3600
+
+
+class EReaderSignIn(BaseModel):
+    username: str = Field("", max_length=200)
+    password: str = Field("", max_length=1000)
+    apiKey: str = Field("", max_length=4000, pattern=r"^[A-Za-z0-9._-]*$")
+
+
+class EReaderProgress(BaseModel):
+    """What KOReader and CrossPoint send. Fields we do not know are ignored."""
+
+    document: str = Field(max_length=200, pattern=r"^[A-Za-z0-9_]+$")
+    progress: str = Field("", max_length=2000)
+    percentage: float = Field(ge=0, le=1, allow_inf_nan=False)
+    device: str | None = Field(None, max_length=200)
+    device_id: str | None = Field(None, max_length=200)
+    metadata: dict[str, Any] | None = None
 
 
 class RerunRequest(BaseModel):
@@ -141,6 +161,9 @@ def create_app(
         state["gpu"] = gpu if gpu is not None else detect_gpu(s)
         state["worker"] = None
         state["discovery"] = None
+        state["ereader"] = EReader(s, db, transport=user_transport,
+                                   on_queued=lambda: state["worker"] and state["worker"].wake()) \
+            if s.ereader_sync else None
         purge_task = asyncio.create_task(purge_tombstones_loop(db))
         if start_background and s.alignment_enabled:
             import shutil
@@ -166,6 +189,8 @@ def create_app(
             state["discovery"].stop()
         if state["worker"]:
             state["worker"].stop()
+        if state["ereader"]:
+            await state["ereader"].aclose()
         await state["auth"].aclose()
 
     app = FastAPI(title="NoBookEnds Sync", version=__version__, lifespan=lifespan,
@@ -265,7 +290,8 @@ def create_app(
     async def capabilities():
         return {"version": __version__, "alignment": bool(s.alignment_enabled), "userData": True,
                 "collections": list(COLLECTIONS), "kindleEbooks": bool(s.kindle_ebooks),
-                "kindleFormats": list(KINDLE_FORMATS) if s.kindle_ebooks else []}
+                "kindleFormats": list(KINDLE_FORMATS) if s.kindle_ebooks else [],
+                "ereaderSync": bool(s.ereader_sync)}
 
     @app.get("/api/v1/alignments/{audio_item_id}")
     async def get_alignment(
@@ -381,6 +407,87 @@ def create_app(
     async def wipe_user_data(user_id: str = Depends(data_user)):
         n = await asyncio.to_thread(db().ud_wipe, user_id)
         return {"deleted": n}
+
+    # ------------------------------------------------------------------ e-readers
+
+    if s.ereader_sync:
+        def ereader() -> EReader:
+            return state["ereader"]
+
+        no_store = {"Cache-Control": "no-store"}
+
+        @app.get("/ereader", include_in_schema=False)
+        async def ereader_page():
+            return Response(PAGE, media_type="text/html; charset=utf-8", headers={
+                **no_store, "Content-Security-Policy": CSP, "Referrer-Policy": "no-referrer",
+                "X-Content-Type-Options": "nosniff"})
+
+        def check_sign_in(body: EReaderSignIn):
+            if not body.apiKey and not (body.username and body.password):
+                raise SignInError(400, "missing_sign_in", "Enter your Audiobookshelf user name and password.")
+
+        @app.post("/api/v1/ereader/connect")
+        async def ereader_connect(body: EReaderSignIn):
+            try:
+                check_sign_in(body)
+                login = await ereader().connect(body.username, body.password, body.apiKey)
+            except SignInError as e:
+                return _reason(e.status, e.reason, e.message)
+            return JSONResponse(login, headers=no_store)
+
+        @app.post("/api/v1/ereader/disconnect")
+        async def ereader_disconnect(body: EReaderSignIn):
+            try:
+                check_sign_in(body)
+                removed = await ereader().disconnect(body.username, body.password, body.apiKey)
+            except SignInError as e:
+                return _reason(e.status, e.reason, e.message)
+            return JSONResponse({"removed": removed}, headers=no_store)
+
+        # KOReader's sync protocol (koreader-sync-server), errors in its own shape
+
+        def ko_error(status: int, code: int, message: str) -> JSONResponse:
+            return JSONResponse({"code": code, "message": message}, status_code=status, headers=no_store)
+
+        async def ko_account(request: Request):
+            h = request.headers
+            return await ereader().authorize(h.get("x-auth-user"), h.get("x-auth-key"))
+
+        @app.get("/kosync/healthcheck")
+        async def ko_health():
+            return {"state": "OK"}
+
+        @app.post("/kosync/users/create")
+        async def ko_create():
+            return ko_error(402, 2005, "Make a sign in for your e-reader on this server's /ereader page.")
+
+        @app.get("/kosync/users/auth")
+        async def ko_auth(request: Request):
+            if await ko_account(request) is None:
+                return ko_error(401, 2001, "Unauthorized")
+            return JSONResponse({"authorized": "OK"}, headers=no_store)
+
+        @app.get("/kosync/syncs/progress/{document}")
+        async def ko_get(request: Request, document: str):
+            account = await ko_account(request)
+            if account is None:
+                return ko_error(401, 2001, "Unauthorized")
+            if not re.fullmatch(r"[A-Za-z0-9_]{1,200}", document):
+                return ko_error(400, 2004, "Field 'document' not provided.")
+            try:
+                return JSONResponse(await ereader().get(account, document), headers=no_store)
+            except AbsError:
+                return ko_error(401, 2001, "Unauthorized")
+
+        @app.put("/kosync/syncs/progress")
+        async def ko_put(request: Request, body: EReaderProgress):
+            account = await ko_account(request)
+            if account is None:
+                return ko_error(401, 2001, "Unauthorized")
+            try:
+                return JSONResponse(await ereader().put(account, body.model_dump()), headers=no_store)
+            except AbsError:
+                return ko_error(401, 2001, "Unauthorized")
 
     # ------------------------------------------------------------------ admin
 
