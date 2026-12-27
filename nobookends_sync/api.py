@@ -11,8 +11,10 @@ import re
 import subprocess
 import sys
 import time
+from base64 import b64decode
 from contextlib import asynccontextmanager
 from typing import Any, Literal
+from urllib.parse import quote
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -26,7 +28,8 @@ from .config import Settings, get_settings
 from .converted import cache_key, cached_path, ensure_converted, is_kindle
 from .db import DB
 from .kindle import KINDLE_FORMATS, DrmProtected, KindleError
-from .ereader import EReader, SignInError
+from .ereader import EReader, SignInError, reader_key
+from .ereader_books import EPUB_TYPE, FEED_TYPE, Books, NoBooksLeft, file_name
 from .ereader_page import CSP, PAGE
 from .jobs import PRIORITY_ADMIN, PRIORITY_AUTO, PRIORITY_USER, request_alignment, requeue_outdated
 from .results import load_result
@@ -164,6 +167,7 @@ def create_app(
         state["ereader"] = EReader(s, db, transport=user_transport,
                                    on_queued=lambda: state["worker"] and state["worker"].wake()) \
             if s.ereader_sync else None
+        state["books"] = Books(state["ereader"], s.ereader_books_per_week) if state["ereader"] else None
         purge_task = asyncio.create_task(purge_tombstones_loop(db))
         if start_background and s.alignment_enabled:
             import shutil
@@ -291,7 +295,8 @@ def create_app(
         return {"version": __version__, "alignment": bool(s.alignment_enabled), "userData": True,
                 "collections": list(COLLECTIONS), "kindleEbooks": bool(s.kindle_ebooks),
                 "kindleFormats": list(KINDLE_FORMATS) if s.kindle_ebooks else [],
-                "ereaderSync": bool(s.ereader_sync)}
+                "ereaderSync": bool(s.ereader_sync),
+                "ereaderBooksPerWeek": s.ereader_books_per_week if s.ereader_sync else 0}
 
     @app.get("/api/v1/alignments/{audio_item_id}")
     async def get_alignment(
@@ -433,7 +438,7 @@ def create_app(
                 login = await ereader().connect(body.username, body.password, body.apiKey)
             except SignInError as e:
                 return _reason(e.status, e.reason, e.message)
-            return JSONResponse(login, headers=no_store)
+            return JSONResponse({**login, "booksPerWeek": s.ereader_books_per_week}, headers=no_store)
 
         @app.post("/api/v1/ereader/disconnect")
         async def ereader_disconnect(body: EReaderSignIn):
@@ -488,6 +493,55 @@ def create_app(
                 return JSONResponse(await ereader().put(account, body.model_dump()), headers=no_store)
             except AbsError:
                 return ko_error(401, 2001, "Unauthorized")
+
+    # A catalog of the user's ebooks for the e-reader's own book browser
+
+    if s.ereader_sync and s.ereader_books_per_week:
+        def sign_in_first() -> Response:
+            return Response("Sign in with your e-reader's user name and password.", 401, media_type="text/plain",
+                            headers={**no_store, "WWW-Authenticate": 'Basic realm="NoBookEnds", charset="UTF-8"'})
+
+        def basic(request: Request) -> tuple[str, str] | None:
+            scheme, _, value = (request.headers.get("authorization") or "").partition(" ")
+            if scheme.lower() != "basic":
+                return None
+            try:
+                name, _, password = b64decode(value.strip(), validate=True).decode().partition(":")
+            except ValueError:
+                return None
+            return name, password
+
+        @app.api_route("/opds", methods=["GET", "HEAD"])
+        @app.api_route("/opds/", methods=["GET", "HEAD"], include_in_schema=False)
+        async def ereader_books(request: Request):
+            login = basic(request)
+            # What is typed on an e-reader often gets a capital first letter
+            account = await ereader().authorize(login[0], reader_key(login[1].strip().lower())) if login else None
+            if account is None:
+                return sign_in_first()
+            shelf: Books = state["books"]
+            query = dict(request.query_params)
+            try:
+                if "book" not in query:
+                    xml = await shelf.page(account, query)
+                    return Response(xml, media_type=FEED_TYPE, headers=no_store)
+                book = await shelf.find(account, query["book"])
+                if book is None:
+                    return Response("This book is not in your library.", 404, media_type="text/plain")
+                name = file_name(book)
+                ascii_name = name.encode("ascii", "ignore").decode().strip() or "book"
+                headers = {**no_store, "Content-Disposition":
+                           f"attachment; filename=\"{ascii_name}.epub\"; filename*=UTF-8''{quote(name)}.epub"}
+                if request.method == "HEAD":    # KOReader asks for the name first
+                    return Response(media_type=EPUB_TYPE, headers=headers)
+                return Response(await shelf.file(account, book), media_type=EPUB_TYPE, headers=headers)
+            except NoBooksLeft:
+                return Response("You have had this week's books.", 403, media_type="text/plain", headers=no_store)
+            except AbsError as e:
+                if e.status == 401:
+                    return sign_in_first()
+                return Response("Audiobookshelf did not answer. Try again in a moment.",
+                                404 if e.status == 404 else 502, media_type="text/plain", headers=no_store)
 
     # ------------------------------------------------------------------ admin
 

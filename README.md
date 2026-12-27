@@ -443,7 +443,8 @@ position in the NoBookEnds reader moves along too.
 Audiobookshelf once, and gets a server address, user name and password to type
 on the e-reader. No admin is needed. Accounts without a password (OpenID) can
 use an Audiobookshelf API key instead. The service needs its own HTTPS address
-for this; the address Allseerr serves it under does not pass these paths on.
+for this, unless Allseerr serves it (Allseerr passes `/kosync` and `/opds` on, and people
+connect their e-reader there under Settings > Reading apps).
 
 **Which book.** The e-reader sends a fingerprint of the file (document matching
 "Binary", the default). It is found when the e-reader has the same EPUB as
@@ -451,6 +452,16 @@ Audiobookshelf, so do not convert or edit it. Matching by file name works too,
 and CrossPoint's title and author are used when neither fits. The first sign in
 starts a look through the user's library that reads a few KB of each EPUB,
 books in progress first.
+
+**Books on the e-reader.** With `EREADER_BOOKS_PER_WEEK=2` each user can also
+download two new books a week straight to the e-reader: add
+`https://<this service>/opds` as an OPDS catalog (CrossPoint: Settings >
+Connectivity > OPDS Servers) with the same user name and password. It lists the
+EPUBs that user can see in Audiobookshelf, with search. The week is the last
+seven days. A book they already got can be downloaded again at any time and does
+not count, and connecting the e-reader again does not start a new week. This does
+not need, or give, the download permission in Audiobookshelf. `0`, the default,
+turns it off.
 
 **What moves, and what never does:**
 
@@ -551,15 +562,16 @@ Responses over 1 KB are gzip-compressed when the client sends
 `GET /api/v1/capabilities` (no auth) tells the app what this server offers:
 
 ```json
-{ "version": "1.9.0", "alignment": true, "userData": true,
+{ "version": "1.10.0", "alignment": true, "userData": true,
   "collections": ["podcastSubscriptions", "podcastProgress", "ratings", "highlights", "clips",
                   "readingState", "appSettings", "achievements", "listeningPaths"],
   "kindleEbooks": true, "kindleFormats": ["azw3", "azw", "mobi", "kf8", "prc"],
-  "ereaderSync": false }
+  "ereaderSync": false, "ereaderBooksPerWeek": 0 }
 ```
 
 `kindleEbooks` is false when `KINDLE_EBOOKS=false`. Servers older than 1.7.0
-leave both fields out. `ereaderSync` (1.9.0) follows `EREADER_SYNC`.
+leave both fields out. `ereaderSync` (1.9.0) follows `EREADER_SYNC`,
+and `ereaderBooksPerWeek` (1.10.0) `EREADER_BOOKS_PER_WEEK`.
 
 `alignment` is false when the alignment worker is switched off
 (`ALIGNMENT_ENABLED=false`); `POST /api/v1/alignments` then answers `503`
@@ -789,6 +801,7 @@ records, `deleted` tombstones, `users` readers with at least one live record
 | `WHISPER_VAD` | `true` | Silero VAD skips silence/music (faster, fewer hallucinations) |
 | `KINDLE_EBOOKS` | `true` | convert AZW3 and MOBI ebooks for Listen & Read (see Kindle ebooks) |
 | `EREADER_SYNC` | `false` | sync with e-readers that run KOReader or CrossPoint, and their sign-in page at `/ereader` |
+| `EREADER_BOOKS_PER_WEEK` | `0` | new books a week each user may download to their e-reader from the catalog at `/opds`; 0 = off |
 | `MAX_AUDIO_SEC` | `0` | limit every job to the first N seconds (testing); 0 = whole book |
 | `AUTO_ALIGN` | `true` | auto mode |
 | `AUTO_POLL_MINUTES` | `10` | poll interval (discovery runs all day) |

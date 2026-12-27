@@ -65,6 +65,9 @@ $('form').addEventListener('submit', async (e) => {
   $('r-address').textContent = base + '/kosync';
   $('r-username').textContent = d.username;
   $('r-password').textContent = d.password;
+  $('r-library').textContent = base + '/opds';
+  $('books').hidden = !d.booksPerWeek;
+  $('per-week').textContent = d.booksPerWeek === 1 ? '1 new book' : d.booksPerWeek + ' new books';
   $('signin').hidden = true;
   $('result').hidden = false;
   $('result-title').focus();
@@ -145,6 +148,19 @@ password of its own. Connecting again replaces it.</p>
 <li>Log in with the user name and password. Do not register.</li>
 <li>Keep the document matching method on Binary.</li>
 </ol>
+<div id="books" hidden>
+<h2>Get books on your e-reader</h2>
+<p>Your e-reader can download from your library, <span id="per-week"></span> a week. Getting a book again
+does not count. Add this as an OPDS catalog, with the same user name and password:</p>
+<dl>
+<dt>Library address</dt>
+<dd><code id="r-library"></code><button class="copy" type="button" data-of="r-library">Copy</button></dd>
+</dl>
+<ol>
+<li>CrossPoint: Settings, Connectivity, OPDS Servers, Add Server.</li>
+<li>KOReader: the search menu, OPDS catalog, then the plus sign.</li>
+</ol>
+</div>
 <p>Use the EPUB from Audiobookshelf without converting it, so both sides have the same book.</p>
 </section>
 </main>

@@ -307,7 +307,8 @@ class EReader:
         finally:
             self.indexed_at[account.user_id] = time.monotonic()
 
-    async def _index_library(self, account: Account) -> int:
+    async def library(self, account: Account) -> list[dict]:
+        """Every book the user can see, as catalog rows."""
         records = []
         for lib in (await account.json("/api/libraries") or {}).get("libraries") or []:
             if lib.get("mediaType") != "book":
@@ -320,6 +321,10 @@ class EReader:
                 if len(results) < 500:
                     break
                 page += 1
+        return records
+
+    async def _index_library(self, account: Account) -> int:
+        records = await self.library(account)
         audio: dict[str, list[str]] = {}
         for audio_id, ebook_id, _ in find_pairs(records, self.s.auto_max_ebooks_per_audio, self.s.kindle_ebooks):
             audio.setdefault(ebook_id, []).append(audio_id)
@@ -372,19 +377,19 @@ class EReader:
         """partial_md5 of a file on the server, reading only the parts it needs."""
         size = eb.get("size")
         if not size:
-            return partial_md5(await self._download(account, eb["path"]))
+            return partial_md5(await self.download(account, eb["path"]))
         h = hashlib.md5()
         for off in _OFFSETS:
             if off >= size:
                 break
             want = min(_CHUNK, size - off)
-            data = await self._download(account, eb["path"], off, want)
+            data = await self.download(account, eb["path"], off, want)
             if data is None:
-                return partial_md5(await self._download(account, eb["path"]))
+                return partial_md5(await self.download(account, eb["path"]))
             h.update(data)
         return h.hexdigest()
 
-    async def _download(self, account: Account, path: str, start: int | None = None, length: int = 0) -> bytes | None:
+    async def download(self, account: Account, path: str, start: int | None = None, length: int = 0) -> bytes | None:
         """A file, or one range of it (None when the server does not serve ranges)."""
         headers = {} if start is None else {"Range": f"bytes={start}-{start + length - 1}"}
         r = await account.request("GET", path, headers=headers, timeout=httpx.Timeout(60.0))
@@ -438,7 +443,7 @@ class EReader:
         async with self.map_lock:
             book = self.maps.get(key)
             if book is None:
-                data = await self._download(account, eb["path"])
+                data = await self.download(account, eb["path"])
                 try:
                     book = await asyncio.to_thread(BookMap, data)
                 except Exception:  # noqa: BLE001  any broken EPUB

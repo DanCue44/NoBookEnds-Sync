@@ -1,6 +1,6 @@
 """NoBookEnds Sync: align audiobook narration to EPUB text."""
 
-__version__ = "1.9.0"
+__version__ = "1.10.0"
 
 # Schema version of the alignment JSON returned to clients (contract v1).
 SCHEMA_VERSION = 1

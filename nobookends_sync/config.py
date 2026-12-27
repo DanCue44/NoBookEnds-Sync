@@ -88,6 +88,8 @@ class Settings:
 
     # KOReader sync for e-readers and its sign-in page at /ereader (ereader.py)
     ereader_sync: bool = field(default_factory=lambda: _bool("EREADER_SYNC", False))
+    # New books a week each user may download to their e-reader (ereader_books.py); 0: no downloads
+    ereader_books_per_week: int = field(default_factory=lambda: max(0, _int("EREADER_BOOKS_PER_WEEK", 0)))
 
     # jobs
     max_audio_sec: float = field(default_factory=lambda: _float("MAX_AUDIO_SEC", 0.0))

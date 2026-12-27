@@ -80,7 +80,7 @@ def test_capabilities_public_alignment_on(env):
                         "collections": ["podcastSubscriptions", "podcastProgress", "ratings", "highlights", "clips",
                                         "readingState", "appSettings", "achievements", "listeningPaths"],
                         "kindleEbooks": True, "kindleFormats": ["azw3", "azw", "mobi", "kf8", "prc"],
-                        "ereaderSync": False}
+                        "ereaderSync": False, "ereaderBooksPerWeek": 0}
     assert fake.calls == 0
     assert set(client.get("/api/v1/health").json()) == {"ok", "version", "gpu"}
 

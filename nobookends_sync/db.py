@@ -102,6 +102,14 @@ CREATE TABLE IF NOT EXISTS ereader_positions (
     updated_at REAL NOT NULL,
     PRIMARY KEY (user_id, document)
 );
+-- books e-readers downloaded (1.10.0), see ereader_books.py; kept when a reader is
+-- disconnected, so connecting again does not start a new week
+CREATE TABLE IF NOT EXISTS ereader_books (
+    user_id TEXT NOT NULL,
+    ebook_id TEXT NOT NULL,
+    taken_at REAL NOT NULL,
+    PRIMARY KEY (user_id, ebook_id)
+);
 """
 
 
@@ -400,6 +408,33 @@ class DB:
         with self.conn() as c:
             c.execute("INSERT OR REPLACE INTO ereader_positions(user_id,document,record,updated_at) VALUES(?,?,?,?)",
                       (user_id, document, json.dumps(record, ensure_ascii=False), time.time()))
+
+    def er_books(self, user_id: str) -> dict[str, float]:
+        with self.conn() as c:
+            return {r["ebook_id"]: r["taken_at"] for r in
+                    c.execute("SELECT ebook_id, taken_at FROM ereader_books WHERE user_id=?", (user_id,))}
+
+    def er_take_book(self, user_id: str, ebook_id: str, limit: int, since: float) -> bool | None:
+        """True: counted now. False: this user already had it. None: `limit` books since `since` already."""
+        with self.conn() as c:
+            c.execute("BEGIN IMMEDIATE")    # two downloads at once must not both take the last one
+            try:
+                if c.execute("SELECT 1 FROM ereader_books WHERE user_id=? AND ebook_id=?",
+                             (user_id, ebook_id)).fetchone():
+                    return False
+                n = c.execute("SELECT count(*) FROM ereader_books WHERE user_id=? AND taken_at>?",
+                              (user_id, since)).fetchone()[0]
+                if n >= limit:
+                    return None
+                c.execute("INSERT INTO ereader_books(user_id,ebook_id,taken_at) VALUES(?,?,?)",
+                          (user_id, ebook_id, time.time()))
+                return True
+            finally:
+                c.execute("COMMIT")
+
+    def er_return_book(self, user_id: str, ebook_id: str):
+        with self.conn() as c:
+            c.execute("DELETE FROM ereader_books WHERE user_id=? AND ebook_id=?", (user_id, ebook_id))
 
 
 def _job(r):
